@@ -1,0 +1,196 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { jsPDF } from 'jspdf';
+
+interface RecipeIngredient {
+  name: string;
+  amount: string;
+  owned: boolean;
+}
+
+interface Recipe {
+  name: string;
+  description: string;
+  courseType: string;
+  isVegetarian: boolean;
+  prepMinutes: number;
+  cookMinutes: number;
+  ingredients: RecipeIngredient[];
+  instructions: string[];
+  tips?: string;
+}
+
+interface MealCombo {
+  id: string;
+  name: string;
+  description: string;
+  appetizer: Recipe;
+  main: Recipe;
+  side: Recipe;
+  dessert: Recipe;
+  totalPrepMinutes: number;
+  totalCookMinutes: number;
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const { meal, guestCount } = await request.json() as { meal: MealCombo; guestCount: number };
+
+    if (!meal) {
+      return NextResponse.json({ error: 'No meal provided' }, { status: 400 });
+    }
+
+    // Create PDF
+    const doc = new jsPDF();
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const margin = 20;
+    const contentWidth = pageWidth - margin * 2;
+    let y = 20;
+
+    // Helper function to add text with word wrap
+    const addWrappedText = (text: string, x: number, fontSize: number, maxWidth: number): number => {
+      doc.setFontSize(fontSize);
+      const lines = doc.splitTextToSize(text, maxWidth);
+      doc.text(lines, x, y);
+      return lines.length * (fontSize * 0.4);
+    };
+
+    // Helper to check if we need a new page
+    const checkNewPage = (neededHeight: number) => {
+      if (y + neededHeight > 280) {
+        doc.addPage();
+        y = 20;
+      }
+    };
+
+    // Title
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(24);
+    doc.text(meal.name, margin, y);
+    y += 10;
+
+    // Description
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(11);
+    y += addWrappedText(meal.description, margin, 11, contentWidth);
+    y += 5;
+
+    // Meta info
+    doc.setFontSize(10);
+    doc.setTextColor(100, 100, 100);
+    doc.text(`Serves ${guestCount} | Total Time: ${meal.totalPrepMinutes + meal.totalCookMinutes} minutes`, margin, y);
+    doc.setTextColor(0, 0, 0);
+    y += 15;
+
+    // Courses
+    const courses = [
+      { label: 'APPETIZER', recipe: meal.appetizer },
+      { label: 'MAIN COURSE', recipe: meal.main },
+      { label: 'SIDE DISH', recipe: meal.side },
+      { label: 'DESSERT', recipe: meal.dessert },
+    ];
+
+    for (const { label, recipe } of courses) {
+      checkNewPage(60);
+
+      // Course header
+      doc.setFillColor(255, 107, 107);
+      doc.rect(margin, y - 5, contentWidth, 10, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.setTextColor(255, 255, 255);
+      doc.text(label, margin + 3, y + 2);
+      doc.setTextColor(0, 0, 0);
+      y += 12;
+
+      // Recipe name
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.text(recipe.name, margin, y);
+      y += 6;
+
+      // Time info
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(100, 100, 100);
+      const vegLabel = recipe.isVegetarian ? ' | Vegetarian' : '';
+      doc.text(`Prep: ${recipe.prepMinutes}min | Cook: ${recipe.cookMinutes}min${vegLabel}`, margin, y);
+      doc.setTextColor(0, 0, 0);
+      y += 8;
+
+      // Description
+      if (recipe.description) {
+        doc.setFontSize(10);
+        y += addWrappedText(recipe.description, margin, 10, contentWidth);
+        y += 3;
+      }
+
+      checkNewPage(40);
+
+      // Ingredients
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.text('Ingredients:', margin, y);
+      y += 5;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      for (const ing of recipe.ingredients) {
+        checkNewPage(6);
+        const bullet = ing.owned ? '•' : '○';
+        const text = `${bullet} ${ing.amount} ${ing.name}${!ing.owned ? ' (need to buy)' : ''}`;
+        doc.text(text, margin + 3, y);
+        y += 5;
+      }
+      y += 3;
+
+      checkNewPage(40);
+
+      // Instructions
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.text('Instructions:', margin, y);
+      y += 5;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      recipe.instructions.forEach((step, idx) => {
+        checkNewPage(15);
+        const stepText = `${idx + 1}. ${step}`;
+        const lines = doc.splitTextToSize(stepText, contentWidth - 5);
+        doc.text(lines, margin + 3, y);
+        y += lines.length * 4 + 2;
+      });
+
+      // Tips
+      if (recipe.tips) {
+        checkNewPage(15);
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(9);
+        doc.setTextColor(80, 80, 80);
+        y += addWrappedText(`Tip: ${recipe.tips}`, margin, 9, contentWidth);
+        doc.setTextColor(0, 0, 0);
+      }
+
+      y += 10;
+    }
+
+    // Footer on last page
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    doc.setTextColor(150, 150, 150);
+    doc.text('Generated by Hot and Ready', margin, 285);
+    doc.text(new Date().toLocaleDateString(), pageWidth - margin - 30, 285);
+
+    // Convert to base64
+    const pdfBase64 = doc.output('datauristring');
+
+    return NextResponse.json({ pdf: pdfBase64, filename: `${meal.name.replace(/[^a-z0-9]/gi, '_')}.pdf` });
+
+  } catch (error: any) {
+    console.error('[generate-pdf] Error:', error);
+    return NextResponse.json(
+      { error: 'Failed to generate PDF', details: error?.message },
+      { status: 500 }
+    );
+  }
+}
